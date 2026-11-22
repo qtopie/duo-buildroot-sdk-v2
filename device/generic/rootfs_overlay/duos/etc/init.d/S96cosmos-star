@@ -44,7 +44,7 @@ start() {
     mkdir -p "$DATA_DIR/tmp" "$DATA_DIR/update" /root/.cosmos-star/data /var/run /var/log
     chmod 1777 "$DATA_DIR/tmp" 2>/dev/null || true
 
-    nohup setsid env HOME=/root TMPDIR="$DATA_DIR/tmp" UPDATE_INTERVAL=30s "$PROG" --config=/root/.config/cosmos-star/config.json >> "$LOGFILE" 2>&1 &
+    nohup setsid env HOME=/root TMPDIR="$DATA_DIR/tmp" UPDATE_INTERVAL=30s "$PROG" --config=/root/.config/cosmos-star/config.json --log-file="$LOGFILE" >/dev/null 2>&1 &
     NEW_PID=$!
     echo "$NEW_PID" > "$PIDFILE"
     echo "cosmos-star started (pid $NEW_PID)"

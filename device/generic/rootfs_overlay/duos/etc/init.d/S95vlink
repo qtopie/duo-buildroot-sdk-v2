@@ -16,6 +16,7 @@ PROG=/usr/local/bin/vlink
 CONF=/etc/vlink/config.json
 PIDFILE=/var/run/vlink.pid
 LOGFILE=/var/log/vlink.log
+export TMPDIR=/var/lib/cosmos-star/tmp
 
 # 检查 config 是否已注入有效 ss:// server（非空且以 ss:// 开头）
 has_credentials() {
@@ -50,7 +51,9 @@ vlink_watchdog() {
     while :; do
         if has_credentials && ! vlink_running; then
             echo "vlink: credentials detected, starting vlink" >> "$LOGFILE"
-            start-stop-daemon -S -q -b -m -p "$PIDFILE" -x "$PROG" -- -config "$CONF" >> "$LOGFILE" 2>&1
+            mkdir -p "$TMPDIR" /var/log
+            chmod 1777 "$TMPDIR" 2>/dev/null || true
+            env TMPDIR="$TMPDIR" start-stop-daemon -S -q -b -m -p "$PIDFILE" -x "$PROG" -- -config "$CONF" >/dev/null 2>&1
         fi
         sleep 10
     done
@@ -65,7 +68,9 @@ start() {
     sync_clock_loop &
     if has_credentials; then
         echo "Starting vlink..."
-        start-stop-daemon -S -q -b -m -p "$PIDFILE" -x "$PROG" -- -config "$CONF" >> "$LOGFILE" 2>&1
+        mkdir -p "$TMPDIR" /var/log
+        chmod 1777 "$TMPDIR" 2>/dev/null || true
+        env TMPDIR="$TMPDIR" start-stop-daemon -S -q -b -m -p "$PIDFILE" -x "$PROG" -- -config "$CONF" >/dev/null 2>&1
         echo "vlink started (pid $(cat $PIDFILE 2>/dev/null))"
     else
         echo "vlink: no credentials in $CONF yet, watchdog will start vlink once cosmos-star injects..." | tee -a "$LOGFILE"
