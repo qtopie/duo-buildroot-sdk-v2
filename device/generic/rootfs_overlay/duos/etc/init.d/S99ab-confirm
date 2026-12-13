@@ -1,0 +1,18 @@
+#!/bin/sh
+# S99ab-confirm - Confirm A/B boot slot healthy after reaching userspace (eMMC & SD)
+
+case "$1" in
+    start)
+        if [ -x /usr/local/bin/ab-bootctl ]; then
+            if ([ -b /dev/mmcblk0p5 ] && [ -b /dev/mmcblk0p3 ]) || [ -f /boot/uboot.env ]; then
+                if /usr/local/bin/ab-bootctl status 2>/dev/null | grep -q "upgrade_available=1"; then
+                    /usr/local/bin/ab-bootctl confirm >/dev/null 2>&1 && \
+                        echo "[ab-boot] confirmed active boot slot healthy"
+                fi
+            fi
+        fi
+        ;;
+    stop|restart)
+        ;;
+esac
+exit 0

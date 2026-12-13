@@ -64,7 +64,10 @@ log() {
 }
 set_state() {
     echo "$1" > "$STATE_FILE"
+    [ "$1" = "STA_OK" ] && ensure_time_sync
     current_led=$(/usr/local/bin/ledctl status 2>/dev/null || echo "unknown")
+    # 如果用户启用了全灭夜间模式 (blackout)，维持 blackout 状态，不被运行时网络状态覆盖
+    [ "$current_led" = "blackout" ] && return 0
     case "$1" in
         STA_OK)
             [ "$current_led" != "off" ] && [ -x /usr/local/bin/ledctl ] && /usr/local/bin/ledctl off
@@ -134,11 +137,6 @@ ensure_time_sync() {
     fi
 }
 
-set_state() {
-    echo "$1" > "$STATE_FILE"
-    [ "$1" = "STA_OK" ] && ensure_time_sync
-}
-
 wpa_running() { pidof wpa_supplicant >/dev/null 2>&1; }
 
 # AP 是否真正在跑（pid 文件 + 进程存活双检查）
@@ -165,7 +163,7 @@ start_wpa() {
 
 # 是否有已配置的有效 network 块（排除 SDK 默认占位 ssid="SSID"）
 has_network_block() {
-    grep -E '^[[:space:]]*ssid="[^"]+"' "$WPA_CONF" 2>/dev/null | grep -vq 'ssid="SSID"'
+    grep -E '^[[:space:]]*ssid="[^"]+"' "$WPA_CONF" 2>/dev/null | grep -vqE 'ssid="(SSID|Your_WiFi_SSID)"'
 }
 
 # 已知 SSID 是否在扫描范围内

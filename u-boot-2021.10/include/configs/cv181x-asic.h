@@ -266,6 +266,9 @@
 		"root=" ROOTARGS "\0" \
 		"sdboot=" SD_BOOTM_COMMAND "\0" \
 		"othbootargs=" OTHERBOOTARGS "\0" \
+		"boot_slot=a\0" \
+		"upgrade_available=0\0" \
+		"altbootcmd=if test \"${boot_slot}\" = \"b\"; then setenv boot_slot a; else setenv boot_slot b; fi; setenv upgrade_available 0; setenv bootcount 0; saveenv; run sdboot || run emmcboot\0" \
 		PARTS_OFFSET
 
 /********************************************************************************/
@@ -302,12 +305,13 @@
 					"console=$consoledev,$baudrate $othbootargs;"
 
 	#define SD_BOOTM_COMMAND \
-				SET_BOOTARGS \
-				"echo Boot from SD ...;" \
-				"mmc dev 0 && fatload mmc 0 ${uImage_addr} boot.sd; " \
+				"setenv bootargs ${reserved_mem} ${root} ${mtdparts} console=$consoledev,$baudrate $othbootargs ab_slot=${boot_slot}; " \
+				"if test \"${upgrade_available}\" = \"1\"; then wdt dev cv-wd@0x3010000; wdt start 60000; fi; " \
+				"echo Boot from SD (${boot_slot}) ...;" \
+				"mmc dev 0 && fatload mmc 0 ${uImage_addr} boot_${boot_slot}.sd || fatload mmc 0 ${uImage_addr} boot.sd; " \
 				"if test $? -eq 0; then " \
 				UBOOT_VBOOT_BOOTM_COMMAND \
-				"fi;"
+				"fi; reset;"
 
 	#ifndef CONFIG_SD_BOOT
 		#ifdef CONFIG_ENABLE_ALIOS_UPDATE
@@ -343,10 +347,13 @@
 				UBOOT_VBOOT_BOOTM_COMMAND
 	#elif defined(CONFIG_EMMC_SUPPORT)
 		#define CONFIG_EMMCBOOTCOMMAND \
-				SET_BOOTARGS \
+				"if test \"${boot_slot}\" = \"b\"; then setenv BOOT_PART_OFFSET 0x5100; else setenv BOOT_PART_OFFSET 0x0; fi; " \
+				"setenv bootargs ${reserved_mem} ${root} ${mtdparts} console=$consoledev,$baudrate $othbootargs ab_slot=${boot_slot}; " \
+				"if test \"${upgrade_available}\" = \"1\"; then wdt dev cv-wd@0x3010000; wdt start 60000; fi; " \
 				"mmc dev 0 ;"		\
 				"mmc read ${uImage_addr} ${BOOT_PART_OFFSET} ${BOOT_PART_SIZE} ;"		\
-				UBOOT_VBOOT_BOOTM_COMMAND
+				UBOOT_VBOOT_BOOTM_COMMAND \
+				" reset;"
 	#endif
 
 #else

@@ -1,99 +1,201 @@
 #!/bin/sh
 # /etc/init.d/S01user-config
-# Reads user custom configuration from FAT32 boot partition (/boot/duos.conf)
+# Reads user custom configuration from /boot/duos.conf or /etc/duos.conf
+# Non-destructive, idempotent merge: preserves Portal-configured Wi-Fi & AP settings.
 
-CONF_FILE="/boot/duos.conf"
+ROOT_PREFIX="${DUOS_ROOT_PREFIX:-}"
 
-start() {
-    # Ensure /boot is mounted
-    if ! grep -qs '/boot' /proc/mounts; then
-        mkdir -p /boot
-        mount -t vfat /dev/mmcblk0p1 /boot 2>/dev/null || mount -t vfat /dev/mmcblk1p1 /boot 2>/dev/null || true
-    fi
+merge_wifi_network() {
+    local wpa_conf="$1"
+    local ssid="$2"
+    local psk="$3"
+    local tmp_conf="${wpa_conf}.tmp.$$"
 
-    if [ ! -f "$CONF_FILE" ]; then
-        echo "No /boot/duos.conf found, using system defaults."
-        return 0
-    fi
-
-    echo "==> Loading user custom configuration from $CONF_FILE..."
-    . "$CONF_FILE"
-
-    # 1. Custom WLAN MAC Address
-    if [ -n "$WLAN_MAC" ]; then
-        echo "Configuring WLAN MAC: $WLAN_MAC"
-        mkdir -p /mnt/system/firmware/aic8800
-        echo "MAC_ADDR=$WLAN_MAC" > /mnt/system/firmware/aic8800/rwnx_settings.ini
-        mkdir -p /lib/firmware/aic8800
-        echo "MAC_ADDR=$WLAN_MAC" > /lib/firmware/aic8800/rwnx_settings.ini
-        if [ -f /lib/firmware/aic8800/aic_userconfig_8800d80.txt ]; then
-            sed -i "/^MAC_ADDR=/d" /lib/firmware/aic8800/aic_userconfig_8800d80.txt 2>/dev/null || true
-            echo "MAC_ADDR=$WLAN_MAC" >> /lib/firmware/aic8800/aic_userconfig_8800d80.txt 2>/dev/null || true
-        fi
-    fi
-
-    # 2. Custom Ethernet MAC & IP Address
-    if [ -n "$ETH_MAC" ]; then
-        echo "Configuring ETH MAC: $ETH_MAC"
-        ip link set eth0 down 2>/dev/null || true
-        ip link set eth0 address "$ETH_MAC" 2>/dev/null || true
-        ip link set eth0 up 2>/dev/null || true
-    fi
-
-    if [ -n "$ETH_IP" ]; then
-        local mask="${ETH_NETMASK:-255.255.255.0}"
-        local prefix=24
-        case "$mask" in
-            255.255.255.0) prefix=24 ;;
-            255.255.0.0)   prefix=16 ;;
-            255.0.0.0)     prefix=8 ;;
-            *)              prefix="$mask" ;;
-        esac
-        echo "Configuring ETH IP: $ETH_IP/$prefix"
-        ip addr flush dev eth0 2>/dev/null || true
-        ip addr add "${ETH_IP}/${prefix}" dev eth0 2>/dev/null || true
-        ip link set eth0 up 2>/dev/null || true
-    fi
-
-    # 3. Custom Wi-Fi Credentials
-    if [ -n "$WIFI_SSID" ]; then
-        echo "Configuring Wi-Fi for SSID: $WIFI_SSID"
-        cat > /etc/wpa_supplicant.conf <<EOF
+    mkdir -p "$(dirname "$wpa_conf")"
+    if [ ! -f "$wpa_conf" ] || ! grep -q '^ctrl_interface=' "$wpa_conf" 2>/dev/null; then
+        cat > "$tmp_conf" <<EOF
 ctrl_interface=/var/run/wpa_supplicant
+ap_scan=1
 update_config=1
+EOF
+    else
+        # Preserve existing header and all networks except matching ssid="$ssid"
+        awk -v target="$ssid" '
+            BEGIN { in_net=0; buf=""; drop=0 }
+            /^[[:space:]]*network=\{/ {
+                in_net=1; buf=$0 "\n"; drop=0; next
+            }
+            in_net {
+                buf = buf $0 "\n"
+                if ($0 ~ "ssid=\"" target "\"") { drop=1 }
+                if (/^[[:space:]]*\}/) {
+                    if (!drop) printf "%s", buf
+                    in_net=0; buf=""; drop=0
+                }
+                next
+            }
+            { print }
+        ' "$wpa_conf" > "$tmp_conf"
+    fi
+
+    cat >> "$tmp_conf" <<EOF
 
 network={
-	ssid="$WIFI_SSID"
-	psk="$WIFI_PSK"
+	ssid="$ssid"
+	psk="$psk"
 	key_mgmt=WPA-PSK
 }
 EOF
-        # Update netguard if present
-        if [ -d /etc/netguard ]; then
-            cat > /etc/netguard/netguard.conf <<EOF
-WIFI_SSID="$WIFI_SSID"
-WIFI_PSK="$WIFI_PSK"
-EOF
+    chmod 600 "$tmp_conf"
+    mv -f "$tmp_conf" "$wpa_conf"
+}
+
+start() {
+    if [ -z "$ROOT_PREFIX" ]; then
+        if ! grep -qs '/boot' /proc/mounts; then
+            mkdir -p /boot
+            mount -t vfat /dev/mmcblk0p1 /boot 2>/dev/null || mount -t vfat /dev/mmcblk1p1 /boot 2>/dev/null || true
         fi
     fi
 
-    # 4. User SSH Authorized Keys
-    if [ -f /boot/authorized_keys ]; then
-        echo "Injecting /boot/authorized_keys to /root/.ssh/authorized_keys"
-        mkdir -p /root/.ssh && chmod 700 /root/.ssh
-        cp -f /boot/authorized_keys /root/.ssh/authorized_keys
-        chmod 600 /root/.ssh/authorized_keys
-    elif [ -f /boot/id_rsa.pub ]; then
-        echo "Injecting /boot/id_rsa.pub to /root/.ssh/authorized_keys"
-        mkdir -p /root/.ssh && chmod 700 /root/.ssh
-        cp -f /boot/id_rsa.pub /root/.ssh/authorized_keys
-        chmod 600 /root/.ssh/authorized_keys
+    CONF_FILE=""
+    if [ -f "${ROOT_PREFIX}/boot/duos.conf" ]; then
+        CONF_FILE="${ROOT_PREFIX}/boot/duos.conf"
+    elif [ -f "${ROOT_PREFIX}/etc/duos.conf" ]; then
+        CONF_FILE="${ROOT_PREFIX}/etc/duos.conf"
     fi
 
-    # 5. Disable Wi-Fi power save to prevent SDIO bus sleep and netguard AP flapping
-    if ip link show wlan0 >/dev/null 2>&1; then
-        echo "Disabling Wi-Fi power save on wlan0..."
-        iw dev wlan0 set power_save off 2>/dev/null || true
+    if [ -n "$CONF_FILE" ]; then
+        echo "==> Loading user custom configuration from $CONF_FILE..."
+        CFG_SSID=""
+        CFG_PSK=""
+        CFG_MAC=""
+        CFG_ETH_MAC=""
+        CFG_ETH_IP=""
+        CFG_ETH_NETMASK=""
+        CFG_HOST=""
+        CFG_NETSHARE=""
+        CFG_BLACKOUT=""
+
+        while IFS='=' read -r key val || [ -n "$key" ]; do
+            key=$(echo "$key" | sed 's/^[ \t]*//;s/[ \t]*$//')
+            case "$key" in
+                \#*|"") continue ;;
+            esac
+            val=$(echo "$val" | sed -e 's/^[ \t]*//;s/[ \t]*$//' -e 's/^"//;s/"$//' -e "s/^'//;s/'$//")
+            case "$key" in
+                WIFI_SSID) CFG_SSID="$val" ;;
+                WIFI_PSK) CFG_PSK="$val" ;;
+                WLAN_MAC) CFG_MAC="$val" ;;
+                ETH_MAC) CFG_ETH_MAC="$val" ;;
+                ETH_IP) CFG_ETH_IP="$val" ;;
+                ETH_NETMASK) CFG_ETH_NETMASK="$val" ;;
+                HOSTNAME) CFG_HOST="$val" ;;
+                USB_NETSHARE) CFG_NETSHARE="$val" ;;
+                LED_BLACKOUT) CFG_BLACKOUT="$val" ;;
+            esac
+        done < "$CONF_FILE"
+
+        # 1. Custom WLAN MAC Address
+        if [ -n "$CFG_MAC" ]; then
+            echo "Configuring WLAN MAC: $CFG_MAC"
+            mkdir -p "${ROOT_PREFIX}/mnt/system/firmware/aic8800" "${ROOT_PREFIX}/lib/firmware/aic8800"
+            echo "MAC_ADDR=$CFG_MAC" > "${ROOT_PREFIX}/mnt/system/firmware/aic8800/rwnx_settings.ini"
+            echo "MAC_ADDR=$CFG_MAC" > "${ROOT_PREFIX}/lib/firmware/aic8800/rwnx_settings.ini"
+            if [ -f "${ROOT_PREFIX}/lib/firmware/aic8800/aic_userconfig_8800d80.txt" ]; then
+                sed -i "/^MAC_ADDR=/d" "${ROOT_PREFIX}/lib/firmware/aic8800/aic_userconfig_8800d80.txt" 2>/dev/null || true
+                echo "MAC_ADDR=$CFG_MAC" >> "${ROOT_PREFIX}/lib/firmware/aic8800/aic_userconfig_8800d80.txt" 2>/dev/null || true
+            fi
+        fi
+
+        # 2. Custom Ethernet MAC & IP Address
+        if [ -z "$ROOT_PREFIX" ] && [ -n "$CFG_ETH_MAC" ]; then
+            echo "Configuring ETH MAC: $CFG_ETH_MAC"
+            ip link set eth0 down 2>/dev/null || true
+            ip link set eth0 address "$CFG_ETH_MAC" 2>/dev/null || true
+            ip link set eth0 up 2>/dev/null || true
+        fi
+
+        if [ -z "$ROOT_PREFIX" ] && [ -n "$CFG_ETH_IP" ]; then
+            local mask="${CFG_ETH_NETMASK:-255.255.255.0}"
+            local prefix=24
+            case "$mask" in
+                255.255.255.0) prefix=24 ;;
+                255.255.0.0)   prefix=16 ;;
+                255.0.0.0)     prefix=8 ;;
+                *)              prefix="$mask" ;;
+            esac
+            echo "Configuring ETH IP: $CFG_ETH_IP/$prefix"
+            ip addr flush dev eth0 2>/dev/null || true
+            ip addr add "${CFG_ETH_IP}/${prefix}" dev eth0 2>/dev/null || true
+            ip link set eth0 up 2>/dev/null || true
+        fi
+
+        # 3. Non-destructive Wi-Fi Credentials Merge (skip empty or placeholder values)
+        if [ -n "$CFG_SSID" ] && [ -n "$CFG_PSK" ] && \
+           [ "$CFG_SSID" != "SSID" ] && [ "$CFG_SSID" != "Your_WiFi_SSID" ] && \
+           [ "$CFG_PSK" != "Your_WiFi_Password" ]; then
+            WIFI_SIG=$(printf '%s\n%s\n' "$CFG_SSID" "$CFG_PSK" | cksum | awk '{print $1"-"$2}')
+            HASH_FILE="${ROOT_PREFIX}/etc/netguard/.duos_conf_wifi_hash"
+            PREV_SIG=""
+            [ -f "$HASH_FILE" ] && PREV_SIG=$(cat "$HASH_FILE" 2>/dev/null || true)
+            if [ "$WIFI_SIG" != "$PREV_SIG" ] || [ ! -f "${ROOT_PREFIX}/etc/wpa_supplicant.conf" ]; then
+                echo "Applying Wi-Fi credentials for SSID: $CFG_SSID"
+                merge_wifi_network "${ROOT_PREFIX}/etc/wpa_supplicant.conf" "$CFG_SSID" "$CFG_PSK"
+                mkdir -p "${ROOT_PREFIX}/etc/netguard"
+                echo "$WIFI_SIG" > "$HASH_FILE"
+            fi
+        fi
+
+        # 4. Hostname
+        if [ -n "$CFG_HOST" ]; then
+            echo "$CFG_HOST" > "${ROOT_PREFIX}/etc/hostname"
+            [ -z "$ROOT_PREFIX" ] && hostname "$CFG_HOST" 2>/dev/null || true
+        fi
+
+        # 5. USB Netshare
+        if [ "$CFG_NETSHARE" = "true" ] || [ "$CFG_NETSHARE" = "1" ]; then
+            ${ROOT_PREFIX}/usr/local/bin/netshare on >/dev/null 2>&1 || true
+        fi
+
+        # 6. Night Blackout Mode (LED_BLACKOUT)
+        if [ "$CFG_BLACKOUT" = "true" ] || [ "$CFG_BLACKOUT" = "1" ]; then
+            echo "Activating LED Blackout Mode..."
+            if [ -x "${ROOT_PREFIX}/usr/local/bin/ledctl" ]; then
+                ${ROOT_PREFIX}/usr/local/bin/ledctl blackout >/dev/null 2>&1 || true
+            fi
+        fi
+    fi
+
+    # 7. User SSH Authorized Keys (only copy non-empty key files)
+    if [ -s "${ROOT_PREFIX}/boot/authorized_keys" ]; then
+        echo "Injecting /boot/authorized_keys to /root/.ssh/authorized_keys"
+        mkdir -p "${ROOT_PREFIX}/root/.ssh" && chmod 700 "${ROOT_PREFIX}/root/.ssh"
+        cp -f "${ROOT_PREFIX}/boot/authorized_keys" "${ROOT_PREFIX}/root/.ssh/authorized_keys"
+        chmod 600 "${ROOT_PREFIX}/root/.ssh/authorized_keys"
+    elif [ -s "${ROOT_PREFIX}/boot/id_rsa.pub" ]; then
+        echo "Injecting /boot/id_rsa.pub to /root/.ssh/authorized_keys"
+        mkdir -p "${ROOT_PREFIX}/root/.ssh" && chmod 700 "${ROOT_PREFIX}/root/.ssh"
+        cp -f "${ROOT_PREFIX}/boot/id_rsa.pub" "${ROOT_PREFIX}/root/.ssh/authorized_keys"
+        chmod 600 "${ROOT_PREFIX}/root/.ssh/authorized_keys"
+    fi
+
+    if [ -z "$ROOT_PREFIX" ]; then
+        # Ensure vendor and lib firmware symlinks exist for AIC8800 driver
+        mkdir -p /vendor/etc /lib/firmware
+        ln -sf /mnt/system/firmware/aic8800 /vendor/etc/firmware 2>/dev/null || true
+        ln -sf /mnt/system/firmware/aic8800 /lib/firmware/aic8800 2>/dev/null || true
+
+        # Pre-initialize Wi-Fi/BT hardware modules early so wlan0 is ready before S90netguard
+        if [ -f /mnt/system/duo-init.sh ]; then
+            sh /mnt/system/duo-init.sh >/var/log/duo-init-early.log 2>&1 || true
+        fi
+
+        # Disable Wi-Fi power save to prevent SDIO bus sleep and netguard AP flapping
+        if ip link show wlan0 >/dev/null 2>&1; then
+            echo "Disabling Wi-Fi power save on wlan0..."
+            iw dev wlan0 set power_save off 2>/dev/null || true
+        fi
     fi
 }
 
@@ -108,3 +210,4 @@ case "$1" in
         exit 1
         ;;
 esac
+exit 0
