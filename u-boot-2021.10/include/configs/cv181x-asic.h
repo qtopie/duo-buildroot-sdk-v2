@@ -306,7 +306,7 @@
 
 	#define SD_BOOTM_COMMAND \
 				"setenv bootargs ${reserved_mem} ${root} ${mtdparts} console=$consoledev,$baudrate $othbootargs ab_slot=${boot_slot}; " \
-				"if test \"${upgrade_available}\" = \"1\"; then wdt dev cv-wd@0x3010000; wdt start 60000; fi; " \
+				"if test \"${upgrade_available}\" = \"1\"; then mw.l 0x03000008 0x4; wdt dev cv-wd@0x3010000; wdt start 60000; else mw.l 0x03000008 0x0; fi; " \
 				"echo Boot from SD (${boot_slot}) ...;" \
 				"mmc dev 0 && fatload mmc 0 ${uImage_addr} boot_${boot_slot}.sd || fatload mmc 0 ${uImage_addr} boot.sd; " \
 				"if test $? -eq 0; then " \
@@ -349,7 +349,7 @@
 		#define CONFIG_EMMCBOOTCOMMAND \
 				"if test \"${boot_slot}\" = \"b\"; then setenv BOOT_PART_OFFSET 0x5100; else setenv BOOT_PART_OFFSET 0x0; fi; " \
 				"setenv bootargs ${reserved_mem} ${root} ${mtdparts} console=$consoledev,$baudrate $othbootargs ab_slot=${boot_slot}; " \
-				"if test \"${upgrade_available}\" = \"1\"; then wdt dev cv-wd@0x3010000; wdt start 60000; fi; " \
+				"if test \"${upgrade_available}\" = \"1\"; then mw.l 0x03000008 0x4; wdt dev cv-wd@0x3010000; wdt start 60000; else mw.l 0x03000008 0x0; fi; " \
 				"mmc dev 0 ;"		\
 				"mmc read ${uImage_addr} ${BOOT_PART_OFFSET} ${BOOT_PART_SIZE} ;"		\
 				UBOOT_VBOOT_BOOTM_COMMAND \

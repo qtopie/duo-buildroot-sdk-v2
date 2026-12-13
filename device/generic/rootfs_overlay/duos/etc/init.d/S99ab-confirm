@@ -3,6 +3,9 @@
 
 case "$1" in
     start)
+        if [ -x /sbin/devmem ]; then
+            /sbin/devmem 0x03000008 32 0x0 >/dev/null 2>&1 || true
+        fi
         if [ -x /usr/local/bin/ab-bootctl ]; then
             if ([ -b /dev/mmcblk0p5 ] && [ -b /dev/mmcblk0p3 ]) || [ -f /boot/uboot.env ]; then
                 if /usr/local/bin/ab-bootctl status 2>/dev/null | grep -q "upgrade_available=1"; then
