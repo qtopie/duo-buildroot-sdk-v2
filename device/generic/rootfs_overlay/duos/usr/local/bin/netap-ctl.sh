@@ -3,7 +3,7 @@
 # 用法: netap-ctl.sh {start|stop|status}
 #
 # 依赖二进制（部署时从 SDK 拷贝）:
-#   /usr/local/bin/hostapd      (duo-buildroot-sdk-v2/ramdisk/rootfs/public/wifi/musl_riscv64/usr/sbin/hostapd)
+#   /usr/local/bin/hostapd      (duos-firmware-orion/ramdisk/rootfs/public/wifi/musl_riscv64/usr/sbin/hostapd)
 # 配置:
 #   /etc/netguard/hostapd.conf  (AP 配置)
 
@@ -34,16 +34,20 @@ restart_dnsmasq() {
 start_ap() {
     is_ap && { log "AP already running"; return 0; }
 
-    # 1. 停 STA 与 udhcpc，避免与 hostapd 抢 wlan0
+    # 1. 停 STA、dhcpcd 与 udhcpc，避免与 hostapd 抢 wlan0
     killall wpa_supplicant 2>/dev/null
+    [ -x /sbin/dhcpcd ] && { dhcpcd -x "$IFACE" 2>/dev/null || true; dhcpcd -6 -x "$IFACE" 2>/dev/null || true; }
+    killall dhcpcd 2>/dev/null || true
     killall udhcpc 2>/dev/null
     sleep 1
 
-    # 2. wlan0 切到 AP 模式（顺序参考实测：先配 IP up → down → set type ap → up）
-    ifconfig "$IFACE" "$AP_IP" netmask "$NETMASK" up 2>/dev/null
-    ip link set "$IFACE" down
+    # 2. wlan0 切到 AP 模式（先 down → set type ap → up → 再清理残留并分配 AP_IP/24 与直连路由，避免 noprefixroute 导致丢路由）
+    ip link set "$IFACE" down 2>/dev/null || true
     iw dev "$IFACE" set type ap 2>>"$LOG"
     ip link set "$IFACE" up
+    ip -4 addr flush dev "$IFACE" 2>/dev/null || true
+    ip addr add "${AP_IP}/24" dev "$IFACE" 2>/dev/null || ifconfig "$IFACE" "$AP_IP" netmask "$NETMASK" up 2>/dev/null
+    ip route replace 192.168.5.0/24 dev "$IFACE" scope link src "$AP_IP" 2>/dev/null || true
 
     # 3. 启动 hostapd
     "$HOSTAPD" -B -P "$HOSTAPD_PID" "$HOSTAPD_CONF" >>"$LOG" 2>&1 || {
